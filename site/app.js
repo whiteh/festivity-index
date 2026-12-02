@@ -244,14 +244,83 @@
       tip.innerHTML = `<div class="t">${fmtDate(dateFromDay(2001, x))}</div>` + (rows.length
         ? rows.map(({ s, v }) => `<div class="r"><span><i style="background:${s.color}"></i>${seasonLabel(s.season, a.current)}</span><b>${v.toFixed(1)}</b></div>`).join("")
         : `<div class="muted">No data</div>`);
-      tip.hidden = false;
-      const tw = tip.offsetWidth, th = tip.offsetHeight;
-      let left = ev.clientX + 14, top = ev.clientY - th / 2;
-      if (left + tw > innerWidth - 8) left = ev.clientX - tw - 14;
-      tip.style.left = `${Math.max(8, left)}px`;
-      tip.style.top = `${Math.min(Math.max(8, top), innerHeight - th - 8)}px`;
+      placeTip(ev);
     };
     const leave = () => { tip.hidden = true; xh.setAttribute("visibility", "hidden"); };
+    hit.addEventListener("pointermove", move);
+    hit.addEventListener("pointerdown", move);
+    hit.addEventListener("pointerleave", leave);
+  }
+
+  function placeTip(ev) {
+    const tip = $("tooltip");
+    tip.hidden = false;
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    let left = ev.clientX + 14, top = ev.clientY - th / 2;
+    if (left + tw > innerWidth - 8) left = ev.clientX - tw - 14;
+    tip.style.left = `${Math.max(8, left)}px`;
+    tip.style.top = `${Math.min(Math.max(8, top), innerHeight - th - 8)}px`;
+  }
+
+  // Every complete week as one continuous line, so the whole year is visible.
+  function renderTimeline(data, a) {
+    const host = $("timeline");
+    const pts = data.weekly
+      .filter(([d]) => !data.weeklyPartialFrom || d < data.weeklyPartialFrom)
+      .map(([d, v]) => ({ t: parse(d).getTime() + 3 * DAY, y: v }));
+    if (pts.length < 2) { host.closest("section").hidden = true; return; }
+
+    const W = Math.max(host.clientWidth, 280);
+    const H = W < 500 ? 220 : 280;
+    const m = { t: 12, r: 16, b: 28, l: 32 };
+    const iw = W - m.l - m.r, ih = H - m.t - m.b;
+    const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+    const yMax = Math.ceil(Math.max(10, ...pts.map((p) => p.y)) / 20) * 20;
+    const X = (t) => m.l + ((t - t0) / (t1 - t0)) * iw;
+    const Y = (y) => m.t + ih - (y / yMax) * ih;
+    const yTicks = [0, 1, 2, 3, 4].map((i) => (yMax / 4) * i);
+
+    // A tick at each 1 January; label every year, or every other on narrow screens.
+    const years = [];
+    for (let y = new Date(t0).getUTCFullYear() + 1; Date.UTC(y, 0, 1) <= t1; y++) years.push(y);
+    const step = iw / Math.max(years.length, 1) < 44 ? 2 : 1;
+
+    const seasonStart = Date.UTC(a.current, 8, 1);
+    const line = (ps) => ps.map((p, i) => `${i ? "L" : "M"}${X(p.t).toFixed(1)},${Y(p.y).toFixed(1)}`).join("");
+    const area = `${line(pts)}L${X(t1).toFixed(1)},${Y(0)}L${X(t0).toFixed(1)},${Y(0)}Z`;
+    const recent = pts.filter((p) => p.t >= seasonStart - 7 * DAY);
+
+    host.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Weekly search interest, all year round, ${years.length + 1} years">
+        <g class="grid">${yTicks.map((v) => `<line x1="${m.l}" x2="${m.l + iw}" y1="${Y(v)}" y2="${Y(v)}"/>`).join("")}</g>
+        <g class="axis">
+          ${yTicks.map((v) => `<text x="${m.l - 8}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`).join("")}
+          ${years.map((y, i) => {
+            const x = X(Date.UTC(y, 0, 1));
+            return `<line x1="${x}" x2="${x}" y1="${m.t + ih}" y2="${m.t + ih + 4}" stroke="${css("--rule")}"/>` +
+              (i % step === 0 ? `<text x="${x}" y="${H - 8}" text-anchor="middle">${y}</text>` : "");
+          }).join("")}
+        </g>
+        <path d="${area}" fill="${css("--past-1")}" fill-opacity=".12"/>
+        <path d="${line(pts)}" fill="none" stroke="${css("--past-1")}" stroke-width="1.5" stroke-linejoin="round"/>
+        ${recent.length > 1 ? `<path d="${line(recent)}" fill="none" stroke="${css("--red")}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>` : ""}
+        <line class="crosshair" id="tl-crosshair" y1="${m.t}" y2="${m.t + ih}" visibility="hidden"/>
+        <circle id="tl-dot" r="4" fill="${css("--ink")}" visibility="hidden"/>
+        <rect id="tl-hit" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/>
+      </svg>`;
+
+    const svg = host.querySelector("svg"), hit = $("tl-hit"), xh = $("tl-crosshair"), dot = $("tl-dot"), tip = $("tooltip");
+    const move = (ev) => {
+      const r = svg.getBoundingClientRect();
+      const t = t0 + Math.min(Math.max(((ev.clientX - r.left) / r.width * W - m.l) / iw, 0), 1) * (t1 - t0);
+      const p = pts.reduce((best, q) => (Math.abs(q.t - t) < Math.abs(best.t - t) ? q : best));
+      xh.setAttribute("x1", X(p.t)); xh.setAttribute("x2", X(p.t)); xh.setAttribute("visibility", "visible");
+      dot.setAttribute("cx", X(p.t)); dot.setAttribute("cy", Y(p.y)); dot.setAttribute("visibility", "visible");
+      const wk = new Date(p.t - 3 * DAY);
+      tip.innerHTML = `<div class="t">Week of ${fmtDate(wk)} ${wk.getUTCFullYear()}</div><div class="r"><span>Searches</span><b>${p.y.toFixed(1)}</b></div>`;
+      placeTip(ev);
+    };
+    const leave = () => { tip.hidden = true; xh.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); };
     hit.addEventListener("pointermove", move);
     hit.addEventListener("pointerdown", move);
     hit.addEventListener("pointerleave", leave);
@@ -335,13 +404,15 @@
       renderVerdict(a, geoName);
       renderTiles(a);
       renderChart(a);
+      renderTimeline(data, a);
       renderTable(a);
       let t;
       addEventListener("resize", () => { clearTimeout(t); t = setTimeout(() => {
         renderChart(a);
+        renderTimeline(data, a);
         $("meter-fill").style.setProperty("--track-w", `${$("meter").clientWidth}px`);
       }, 150); });
-      matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => renderChart(a));
+      matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { renderChart(a); renderTimeline(data, a); });
     } catch (err) {
       $("verdict-title").textContent = "No data yet";
       $("verdict-blurb").textContent = `Couldn't load data/trends.json (${err.message}). Run scripts/fetch_trends.py to fetch it.`;
