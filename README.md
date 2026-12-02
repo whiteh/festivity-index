@@ -22,10 +22,11 @@ onto the weekly scale (least-squares fit over the weeks they share). The result
 goes to `site/data/trends.json`; everything else happens in the browser (`site/app.js`).
 
 Google samples searches, so the same request gives slightly different numbers a few
-hours apart, and now and then a daily response is plainly wrong (zeros in busy weeks).
-The scraper rejects daily responses that don't match the weekly data, keeping the
-previous data if today's looks wrong, and uses each day's median across the last
-week of archived responses.
+hours apart, and now and then a daily response drops a day to zero in a busy week.
+The scraper treats those days as missing (up to 3 per response), rejects responses
+whose weekly totals don't match the weekly data (keeping the previous data), and
+uses each day's median across the last week of archived responses. A day missing
+from every response falls back to its week's figure.
 
 Each run also saves the raw responses to `data/archive/YYYY-MM-DD.json`. The 5-year
 window rolls forward, so weeks that drop out of it are restored from older archive

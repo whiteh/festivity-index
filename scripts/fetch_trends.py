@@ -10,8 +10,9 @@ series is rescaled onto the weekly series' scale using the weeks they share.
 
 Google samples searches, so the numbers vary between fetches made hours apart
 (repeat requests within minutes return the same response), and occasionally a
-daily response is plainly wrong (zeros in busy weeks). So responses that don't
-agree with the weekly data are rejected, and each day's value is the median of
+daily response is plainly wrong (a day dropping to zero in a busy week). Those
+days are treated as missing, responses that don't agree with the weekly data
+are rejected, and each day's value is the median of
 the last week of archived responses, all rescaled onto today's scale.
 
 Each run also saves the raw responses to data/archive/YYYY-MM-DD.json. The
@@ -46,6 +47,7 @@ MIN_OVERLAP_WEEKS = 26
 
 SMOOTH_DAYS = 7          # median each day across this many daily snapshots
 BUSY_WEEK = 5            # weekly value above which a zero day is impossible
+MAX_DROPOUTS = 3         # zero days in busy weeks tolerated (as missing) per response
 MAX_WEEK_MISMATCH = 0.25 # allowed |weekly - rescaled daily mean| / weekly
 PAST_SEASONS = 5
 LIFTOFF_SHARE = 0.10     # lift-off threshold: share of an average past peak
@@ -86,36 +88,52 @@ def week_start(index: pd.DatetimeIndex) -> pd.DatetimeIndex:
     return index - pd.to_timedelta((index.day_of_week + 1) % 7, unit="D")
 
 
-def check_daily(daily: pd.DataFrame, full_weeks: pd.Series) -> tuple[float | None, str]:
-    """Rescale factor for a daily response, or None and the reason it's implausible."""
+def check_daily(daily: pd.DataFrame, full_weeks: pd.Series) -> tuple[pd.Series | None, float, str]:
+    """Clean a daily response and find its rescale factor.
+
+    Google sometimes drops a single day to 0 in the middle of a busy week. Those
+    days are treated as missing (NaN) rather than condemning the whole response;
+    the median across archived responses (or the weekly figure) fills them in.
+    Returns (complete days with dropouts as NaN, scale, note), or None for the
+    series when the response is implausible.
+    """
     vals = daily[~daily["isPartial"].astype(bool)][TERM].astype(float)
     weeks = week_start(vals.index)
-    counts = vals.groupby(weeks).count()
-    weekly_mean = vals.groupby(weeks).mean()[counts == 7]
+    busy_weeks = full_weeks[full_weeks >= BUSY_WEEK].index
+    dropouts = vals.index[(vals == 0) & weeks.isin(busy_weeks)]
+    if len(dropouts) > MAX_DROPOUTS:
+        return None, 0.0, f"{len(dropouts)} zero days in busy weeks"
+    vals = vals.copy()
+    vals[dropouts] = float("nan")
+
+    # A week's mean needs most of its days; dropouts don't drag it down.
+    days_in_week = vals.groupby(weeks).size()
+    known = vals.groupby(weeks).count()
+    weekly_mean = vals.groupby(weeks).mean()[(days_in_week == 7) & (known >= 5)]
     shared = full_weeks.index.intersection(weekly_mean.index)
     if len(shared) < 4:
-        return None, f"only {len(shared)} weeks overlap the weekly data"
+        return None, 0.0, f"only {len(shared)} weeks overlap the weekly data"
     scale = fit_scale(full_weeks, weekly_mean)
 
     busy = full_weeks.loc[shared][full_weeks.loc[shared] >= BUSY_WEEK]
-    zeros = [d for d, v in vals.items() if v == 0 and week_start(pd.DatetimeIndex([d]))[0] in busy.index]
-    if zeros:
-        return None, "zero on " + ", ".join(d.strftime("%d %b") for d in zeros) + " in a busy week"
     if len(busy):
         mismatch = ((busy - weekly_mean.loc[busy.index] * scale).abs() / busy).max()
         if mismatch > MAX_WEEK_MISMATCH:
-            return None, f"weekly totals off by {mismatch:.0%}"
-    return scale, "ok"
+            return None, 0.0, f"weekly totals off by {mismatch:.0%}"
+    note = "ok"
+    if len(dropouts):
+        note += "; ignoring zero on " + ", ".join(d.strftime("%d %b") for d in dropouts)
+    return vals, scale, note
 
 
-def fetch_daily(full_weeks: pd.Series) -> tuple[pd.DataFrame, float]:
-    """A plausible daily response and its rescale factor, or stop and keep the old data."""
+def fetch_daily(full_weeks: pd.Series) -> tuple[pd.DataFrame, pd.Series, float]:
+    """A plausible daily response, its cleaned values and rescale factor."""
     for attempt in (1, 2):
         df = fetch("today 3-m")
-        scale, reason = check_daily(df, full_weeks)
-        print(f"Daily response {attempt}: {reason}" + (f" (x{scale:.4f})" if scale else ""))
-        if scale:
-            return df, scale
+        vals, scale, note = check_daily(df, full_weeks)
+        print(f"Daily response {attempt}: {note}" + (f" (x{scale:.4f})" if vals is not None else ""))
+        if vals is not None:
+            return df, vals, scale
         time.sleep(60)
     raise SystemExit("Google's daily data looks wrong today; keeping the previous data.")
 
@@ -142,12 +160,11 @@ def smooth_with_archive(current: pd.Series, today: str) -> tuple[pd.Series, int]
             continue
         old = frame_from_rows(snap["daily"])
         weekly = from_rows(snap["weekly"])
-        ok, reason = check_daily(old, weekly)
-        if not ok:
-            print(f"Skipping {path.name}: {reason}")
+        old_vals, _, note = check_daily(old, weekly)
+        if old_vals is None:
+            print(f"Skipping {path.name}: {note}")
             continue
-        old_vals = old[~old["isPartial"].astype(bool)][TERM]
-        columns.append(old_vals * fit_scale(current, old_vals))
+        columns.append(old_vals * fit_scale(current.dropna(), old_vals.dropna()))
     smoothed = pd.concat(columns, axis=1, sort=True).median(axis=1)
     return smoothed.loc[current.index], len(columns)
 
@@ -266,12 +283,20 @@ def main() -> None:
     weekly = fetch("today 5-y")
     full_weeks = weekly[~weekly["isPartial"].astype(bool)][TERM].astype(float)
     time.sleep(5)
-    daily_raw, scale = fetch_daily(full_weeks)
+    daily_raw, clean, scale = fetch_daily(full_weeks)
     save_archive(weekly, daily_raw, today)
 
-    daily, used = smooth_with_archive(daily_raw[TERM].astype(float) * scale, today)
-    print(f"Daily values are medians across {used} snapshots")
+    # Today's partial day isn't validated or smoothed, but is still shown.
     partial = daily_raw.index[daily_raw["isPartial"].astype(bool)]
+    current = pd.concat([clean, daily_raw.loc[partial, TERM].astype(float)]) * scale
+    daily, used = smooth_with_archive(current, today)
+    print(f"Daily values are medians across {used} snapshots")
+    # A day dropped in every snapshot falls back to its week's figure.
+    missing = daily.index[daily.isna()]
+    if len(missing):
+        daily[missing] = full_weeks.reindex(week_start(missing)).to_numpy()
+        daily = daily.dropna()
+        print("Filled from weekly data: " + ", ".join(d.strftime("%d %b") for d in missing))
     daily_partial_from = partial.min().strftime("%Y-%m-%d") if len(partial) else None
 
     long_weekly = extend_with_archive(full_weeks, today)
