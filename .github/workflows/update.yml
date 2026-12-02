@@ -49,6 +49,11 @@ jobs:
           git diff --cached --quiet || git commit -m "Update festivity data $(date -u +%F)"
           git push
 
+      # The custom domain sits behind Cloudflare, which caches JS and CSS for
+      # hours; a per-deploy version in their URLs makes browsers fetch fresh copies.
+      - name: Version asset URLs
+        run: sed -i "s/?v=dev/?v=${GITHUB_SHA::7}/g" site/index.html
+
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
