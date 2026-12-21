@@ -131,10 +131,14 @@ a:focus-visible, summary:focus-visible { outline: 2px solid var(--red); outline-
 .thaw-ticks li.on { color: var(--ink); font-weight: 500; }
 .thaw-ticks li.on::before { content: "▲ "; color: var(--red); }
 
+@media (max-width: 980px) {
+  /* No room for every level: show the ends and the current one, and drop an end it would touch. */
+  .thaw-ticks li:not(.on):not(:first-child):not(:last-child) { display: none; }
+}
 @media (max-width: 640px) {
+  .thaw-ticks li.on + li:last-child, .thaw-ticks li:first-child:has(+ li.on) { display: none; }
   .hero-inner { grid-template-columns: 1fr; }
   .readout { justify-items: start; text-align: left; grid-row: 2; }
-  .thaw-ticks li:not(.on):not(:first-child):not(:last-child) { display: none; }
 }
 
 /* ---------- stats ---------- */

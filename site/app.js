@@ -9,7 +9,9 @@
   const PAST_SEASONS = 5;
   const DAILY_DAYS = 28;      // use daily resolution for the most recent four weeks
 
-  // Festivity Index thresholds (100 = a typical Christmas-week peak).
+  // Festivity Index thresholds (100 = a typical Christmas-week peak). In a typical
+  // year: 10 = 30 Oct, 25 = 14 Nov, 40 = 29 Nov, 50 = 3 Dec, 60 = 7 Dec,
+  // 70 = 14 Dec, 80 = 20 Dec. Levels recur in January, so keep blurbs undated.
   const TIERS = [
     { min: 0,  name: "Bah humbug",            short: "Humbug",
       blurb: "Autumn reigns. The decorations are still in the loft and the nation is having none of it." },
@@ -18,8 +20,14 @@
     { min: 10, name: "Jingle bells, faintly", short: "Jingling",
       blurb: "The nation is warming up. Office party playlists are being quietly drafted." },
     { min: 25, name: "Tinsel’s going up",     short: "Tinsel",
-      blurb: "Advent calendars are open and the festive mood is spreading fast. Resistance is weakening." },
-    { min: 50, name: "Fully festive",         short: "Festive",
+      blurb: "The first trees are twinkling in front windows and the mood is spreading. Resistance is weakening." },
+    { min: 40, name: "Mince pies for breakfast", short: "Pies",
+      blurb: "The big tin of chocolates is open and nobody is pretending to save it. Standards are slipping nicely." },
+    { min: 50, name: "Party season",          short: "Party",
+      blurb: "Christmas jumpers are out in public and the paper hats are on. Someone has already regretted the karaoke." },
+    { min: 60, name: "Halls: decked",         short: "Decked",
+      blurb: "Every hall, porch and office printer has been decked. The nation is humming and doesn’t know it." },
+    { min: 70, name: "Fully festive",         short: "Festive",
       blurb: "It’s in every shop, on every radio and at every party. There is no escape and nobody wants one." },
     { min: 80, name: "Peak Christmas",        short: "Peak",
       blurb: "Maximum festivity. The whole country is in full Christmas mode. Merry Christmas." },
