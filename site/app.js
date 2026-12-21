@@ -88,6 +88,26 @@
     return { seasons, daily };
   }
 
+  // The date a typical season reaches today's level of festivity, as a day of
+  // season, e.g. "feels like 10 Dec". Levels repeat on the way down, so we match
+  // the build-up until Christmas Day and the comedown after it.
+  function feelsLike(seasons, past, now, today) {
+    const curve = [];
+    for (let x = 0; x <= SEASON_END; x++) {
+      const vals = past.map((s) => valueAt(seasons.get(s), x)).filter((v) => v !== null);
+      if (vals.length >= Math.min(3, past.length) && vals.length) curve.push({ x, y: mean(vals) });
+    }
+    if (!curve.length) return null;
+    const top = curve.reduce((m, p) => (p.y > m.y ? p : m));
+    if (now >= top.y) return { peak: true };
+    const match = today <= XMAS
+      ? curve.find((p) => p.y >= now)
+      : curve.filter((p) => p.x >= top.x && p.y >= now).pop();
+    // `now` is a 7-day average centred 3 days back, so shift the match to today.
+    const x = match.x + 3;
+    return { x, gap: x - today };
+  }
+
   function analyse(data) {
     const { seasons, daily } = buildSeasons(data);
     const lastDay = daily.length ? daily[daily.length - 1].date : parse(data.weekly[data.weekly.length - 1][0]);
@@ -113,10 +133,12 @@
     const lastYear = sameTime.find((p) => p.season === current - 1) || null;
     const typical = mean(sameTime.map((p) => p.value));
 
+    const feels = inSeason ? feelsLike(seasons, past, now, dayOfSeason(lastDay, current)) : null;
+
     // Lift-off is worked out (and locked once confirmed) by the scraper.
     const liftoff = data.liftoff ? { date: parse(data.liftoff.date), confirmed: data.liftoff.confirmed } : null;
 
-    return { seasons, current, past, peaks, avgPeak, now, index, nowX, lastYear, typical, liftoff, lastDay, inSeason };
+    return { seasons, current, past, peaks, avgPeak, now, index, nowX, lastYear, typical, feels, liftoff, lastDay, inSeason };
   }
 
   function tierFor(index) {
@@ -144,8 +166,16 @@
     $("eyebrow").textContent = `Festive conditions · ${geoName} · ${fmtDate(a.lastDay)}`;
     startSnow(a.index);
 
+    const feels = feelsText(a);
+    $("feels").hidden = !feels;
+    if (feels) {
+      $("feels-date").textContent = feels.date;
+      $("feels-gap").textContent = feels.gap;
+    }
+
+    // The feels-like line already says how early or late we are.
     let pace = "";
-    if (a.inSeason && a.typical > 0) {
+    if (!feels && a.inSeason && a.typical > 0) {
       const r = a.now / a.typical;
       pace = r > 1.15 ? ` ${cap(geoName)} is ahead of schedule — more festive than usual for the time of year.`
         : r < 0.85 ? ` ${cap(geoName)} is running late — less festive than usual for the time of year.`
@@ -162,6 +192,18 @@
     $("meter-ticks").innerHTML = TIERS.map((t) =>
       `<li class="${t === tier ? "on" : ""}" style="left:${t === TIERS[TIERS.length - 1] ? 100 : meterPos(t.min)}%">${t.short}</li>`).join("");
   }
+
+  function feelsText({ feels, current }) {
+    if (!feels) return null;
+    if (feels.peak) return { date: "peak Christmas", gap: "as festive as a typical year ever gets" };
+    const d = dateFromDay(current, feels.x);
+    const n = Math.abs(feels.gap);
+    const gap = n === 0 ? "right on schedule" : `${n} day${n === 1 ? "" : "s"} ${feels.gap < 0 ? "behind" : "ahead of"} the calendar`;
+    // September and October are too flat to pin down a day.
+    if (feels.x < NOV_1 - 7) return { date: d.toLocaleDateString("en-GB", { month: "long", timeZone: "UTC" }), gap: "too quiet to name a day" };
+    return { date: d.toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" }), gap };
+  }
+
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
   function renderTiles(a) {
