@@ -62,15 +62,19 @@
       seasons.get(s).push({ x, y, date });
     };
 
+    const weeklyByStart = new Map(data.weekly.map(([d, v]) => [d, v]));
+    // Quiet days can round to zero on the daily scale; that means "too few to
+    // measure", not "nobody searched", so use that week's weekly figure.
+    const fill = (date, v) => v || (weeklyByStart.get(
+      new Date(date.getTime() - date.getUTCDay() * DAY).toISOString().slice(0, 10)) ?? v);
     const daily = data.daily
       .filter(([d]) => !data.dailyPartialFrom || d < data.dailyPartialFrom)
-      .map(([d, v]) => ({ date: parse(d), v }));
+      .map(([d, v]) => ({ date: parse(d), v: fill(parse(d), v) }));
     // Use daily resolution for the last four weeks and weekly before that.
     const firstDaily = daily.length
       ? new Date(Math.max(daily[0].date, daily[daily.length - 1].date - (DAILY_DAYS - 1) * DAY))
       : null;
 
-    const weeklyByStart = new Map(data.weekly.map(([d, v]) => [d, v]));
     for (const [d, v] of data.weekly) {
       if (data.weeklyPartialFrom && d >= data.weeklyPartialFrom) continue;
       const mid = new Date(parse(d).getTime() + 3 * DAY); // plot weeks at mid-week
@@ -80,20 +84,21 @@
       const x = dayOfSeason(mid, s);
       if (x <= SEASON_END) add(s, x, v, mid);
     }
-    for (const { date, v } of daily) {
-      if (!firstDaily || date < firstDaily) continue;
-      // Quiet days can round to zero on the daily scale; that means "too few to
-      // measure", not "nobody searched", so use that week's weekly figure.
-      const weekStart = new Date(date.getTime() - date.getUTCDay() * DAY).toISOString().slice(0, 10);
-      const y = v === 0 ? weeklyByStart.get(weekStart) : v;
-      if (y === undefined) continue;
+    // Past seasons are weekly, so plot these days as a 7-day average centred on
+    // each one, and keep the single days separately for the faint line.
+    const days = [];
+    daily.forEach(({ date, v }, i) => {
+      if (date < firstDaily) return;
       const s = seasonOf(date);
-      if (s === null) continue;
+      if (s === null) return;
       const x = dayOfSeason(date, s);
-      if (x <= SEASON_END) add(s, x, y, date);
-    }
+      if (x > SEASON_END) return;
+      days.push({ x, y: v, date });
+      const week = daily.slice(Math.max(i - 3, 0), i + 4);
+      if (week.length === 7) add(s, x, mean(week.map((p) => p.v)), date);
+    });
     for (const pts of seasons.values()) pts.sort((a, b) => a.x - b.x);
-    return { seasons, daily };
+    return { seasons, daily, days };
   }
 
   // The date a typical season reaches today's level of festivity, as a day of
@@ -117,7 +122,7 @@
   }
 
   function analyse(data) {
-    const { seasons, daily } = buildSeasons(data);
+    const { seasons, daily, days } = buildSeasons(data);
     const lastDay = daily.length ? daily[daily.length - 1].date : parse(data.weekly[data.weekly.length - 1][0]);
     const current = seasonOf(lastDay) ?? (lastDay.getUTCMonth() < 8 ? lastDay.getUTCFullYear() - 1 : lastDay.getUTCFullYear());
     const inSeason = seasonOf(lastDay) !== null;
@@ -146,7 +151,7 @@
     // Lift-off is worked out (and locked once confirmed) by the scraper.
     const liftoff = data.liftoff ? { date: parse(data.liftoff.date), confirmed: data.liftoff.confirmed } : null;
 
-    return { seasons, current, past, peaks, avgPeak, now, index, nowX, lastYear, typical, feels, liftoff, lastDay, inSeason };
+    return { seasons, days, current, past, peaks, avgPeak, now, index, nowX, lastYear, typical, feels, liftoff, lastDay, inSeason };
   }
 
   function tierFor(index) {
@@ -248,7 +253,7 @@
     const iw = W - m.l - m.r, ih = H - m.t - m.b;
     const series = seriesList(a);
 
-    const maxV = Math.max(10, ...series.flatMap((s) => s.points.map((p) => p.y)));
+    const maxV = Math.max(10, ...series.flatMap((s) => s.points.map((p) => p.y)), ...a.days.map((p) => p.y));
     const yMax = Math.ceil(maxV / 20) * 20;
     const X = (x) => m.l + (x / SEASON_END) * iw;
     const Y = (y) => m.t + ih - (y / yMax) * ih;
@@ -272,6 +277,7 @@
           <text x="${X(NOV_1) + 5}" y="${m.t + 10}">1 Nov</text></g>
         <g class="marker"><line x1="${X(XMAS)}" x2="${X(XMAS)}" y1="${m.t}" y2="${m.t + ih}"/>
           <text x="${X(XMAS) - 5}" y="${m.t + 10}" text-anchor="end">25 Dec</text></g>
+        <path class="days" d="${path(a.days)}"/>
         ${series.slice().reverse().map((s) =>
           `<path d="${path(s.points)}" fill="none" stroke="${s.color}" stroke-width="${s.width}" stroke-linejoin="round" stroke-linecap="round"/>`).join("")}
         ${tail ? `<circle cx="${X(tail.x)}" cy="${Y(tail.y)}" r="5" fill="${cur.color}" stroke="${css("--surface")}" stroke-width="2"/>
@@ -281,7 +287,8 @@
       </svg>`;
 
     $("legend").innerHTML = series.map((s) =>
-      `<span><i style="background:${s.color};height:${s.width}px"></i>${seasonLabel(s.season, a.current)}</span>`).join("");
+      `<span><i style="background:${s.color};height:${s.width}px"></i>${seasonLabel(s.season, a.current)}</span>`).join("") +
+      (a.days.length ? `<span><i style="background:${cur.color};height:1px;opacity:.6"></i>single days</span>` : "");
 
     // Hover: crosshair + tooltip with every season's value on that date.
     const svg = host.querySelector("svg"), hit = $("hit"), xh = $("crosshair"), tip = $("tooltip");
@@ -291,8 +298,10 @@
       const x = Math.round(Math.min(Math.max((px - m.l) / iw, 0), 1) * SEASON_END);
       xh.setAttribute("x1", X(x)); xh.setAttribute("x2", X(x)); xh.setAttribute("visibility", "visible");
       const rows = series.map((s) => ({ s, v: valueAt(s.points, x) })).filter((r) => r.v !== null);
+      const day = a.days.find((p) => p.x === x);
+      if (day) rows.unshift({ s: { color: cur.color }, label: "That day", v: day.y });
       tip.innerHTML = `<div class="t">${fmtDate(dateFromDay(2001, x))}</div>` + (rows.length
-        ? rows.map(({ s, v }) => `<div class="r"><span><i style="background:${s.color}"></i>${seasonLabel(s.season, a.current)}</span><b>${v.toFixed(1)}</b></div>`).join("")
+        ? rows.map(({ s, v, label }) => `<div class="r"><span><i style="background:${s.color}${label ? ";opacity:.5" : ""}"></i>${label || seasonLabel(s.season, a.current)}</span><b>${v.toFixed(1)}</b></div>`).join("")
         : `<div class="muted">No data</div>`);
       placeTip(ev);
     };
